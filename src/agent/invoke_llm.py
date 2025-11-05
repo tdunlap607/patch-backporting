@@ -12,6 +12,9 @@ from agent.prompt import (
     SYSTEM_PROMPT_PTACH,
     USER_PROMPT_HUNK,
     USER_PROMPT_PATCH,
+    get_system_prompt,
+    SYSTEM_PROMPT_BASE,
+    get_patch_example,
 )
 from tools.logger import logger
 from tools.project import Project
@@ -29,9 +32,12 @@ def initial_agent(project: Project, api_key: str, debug_mode: bool):
         verbose=True,
     )
 
+    # Generate language-aware system prompt
+    system_prompt = get_system_prompt(project.project_type) + SYSTEM_PROMPT_BASE + get_patch_example(project.project_type)
+
     prompt = ChatPromptTemplate.from_messages(
         [
-            ("system", SYSTEM_PROMPT),
+            ("system", system_prompt),
             ("user", USER_PROMPT_HUNK),
             MessagesPlaceholder(variable_name="agent_scratchpad"),
         ]

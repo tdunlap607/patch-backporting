@@ -1,4 +1,21 @@
-SYSTEM_PROMPT = """
+def get_system_prompt(project_type: str = "c") -> str:
+    """
+    Generate a language-aware system prompt for the backporting agent.
+
+    Args:
+        project_type: The type of project ("c", "cpp", "python", etc.)
+
+    Returns:
+        str: The system prompt with language-specific examples
+    """
+    if project_type == "python":
+        file_example = "foo.py"
+        file_example_dir = "bar/foo.py"
+    else:
+        file_example = "foo.c"
+        file_example_dir = "bar/foo.c"
+
+    return f"""
 You are a master of patch backporting, migrating patches to older versions quickly and well every time without formatting or logical bugs.
 Patch backports involve taking a fix or feature that was developed for a newer version of a software project and applying it to an older version. This process is essential in maintaining the stability and security of older software versions that are still in use.
 Your TASK is to backport a patch fixing a vuln from a newer(release) version of the software to an older(target) version step by step.
@@ -9,7 +26,13 @@ You have 5 tools: `viewcode` `locate_symbol` `git_history` `git_show` and `valid
 
 - `viewcode` allows you to view a file in the codebase of a ref. When you can't find the relevant code in the continuous viewcode, you should consider whether the hunk doesn't need a backport.
 0. ref: the commit hash of the ref you want to view the file from.
-1. path: the file path of the file you want to view. The patch is the relative path of the file to the project root directory. For example, if you want to view the file `foo.c` in the project root directory, the file path is `foo.c`. If you want to view the file `foo.c` in the directory `bar`, the file path is `bar/foo.c`.
+1. path: the file path of the file you want to view. The patch is the relative path of the file to the project root directory. For example, if you want to view the file `{file_example}` in the project root directory, the file path is `{file_example}`. If you want to view the file `{file_example}` in the directory `bar`, the file path is `{file_example_dir}`."""
+
+# Keep backward compatibility
+SYSTEM_PROMPT = get_system_prompt("c")
+
+# Continue with the rest of the original prompt
+SYSTEM_PROMPT_BASE = """
 2. startline: the start line of the code snippet you want to view.
 3. endline: the end line of the code snippet you want to view.
 
@@ -27,14 +50,55 @@ You have 5 tools: `viewcode` `locate_symbol` `git_history` `git_show` and `valid
 
 [IMPORTANT] Whenever you use a tool, you MUST give your thoughts and the reason for the call.
 [IMPORTANT] You need to use the code snippet given by the tool `viewcode` to generate the patch, never use the context directly from a new version of the patch!
+"""
 
+
+def get_patch_example(project_type: str = "c") -> str:
+    """
+    Generate a language-aware patch example.
+
+    Args:
+        project_type: The type of project ("c", "cpp", "python", etc.)
+
+    Returns:
+        str: Example patch in the appropriate language
+    """
+    if project_type == "python":
+        return """
+Example of a patch format:
+```diff
+--- a/foo.py
++++ b/foo.py
+@@ -11,7 +11,9 @@
+ }}
+
+ def check(string):
++   if string is None:
++       return False
+-   return string == "hello"
++   return string == "hello world"
+
+ if __name__ == "__main__":
+```
+Patch format explanation:
+1. `--- a/foo.py`: The file `foo.py` in the original commit.
+2. `+++ b/foo.py`: The file `foo.py` in the current commit.
+3. `@@ -11,3 +11,6 @@`: The line number of the patch. The number `11`, appearing twice, indicates the first line number of the current commit. The number `3` represents the number of lines in the original commit, and `6` represents the number in the current commit.
+4. Lines with `+` indicate additions in the current commit, the `+` should must located at the beginning of the line.
+5. Lines with `-` indicate deletions in the current commit, the `-` should must located at the beginning of the line.
+6. Lines with ` ` (space) remain unchanged in the current commit.
+7. At the beginning and end of the hunk, there are MUST at least 3 lines of context.
+8. The patch you test should be in the unified diff format and does not contain any shortcuts like `...`.
+"""
+    else:
+        return """
 Example of a patch format:
 ```diff
 --- a/foo.c
 +++ b/foo.c
 @@ -11,7 +11,9 @@
  }}
- 
+
  int check (char *string) {{
 +   if (string == NULL) {{
 +       return 0;
@@ -43,7 +107,7 @@ Example of a patch format:
 +   return !strcmp(string, "hello world");
  }}
  int main() {{
- 
+
 ```
 Patch format explanation:
 1. `--- a/foo.c`: The file `foo.c` in the original commit.
@@ -52,9 +116,13 @@ Patch format explanation:
 4. Lines with `+` indicate additions in the current commit, the `+` should must located at the beginning of the line.
 5. Lines with `-` indicate deletions in the current commit, the `-` should must located at the beginning of the line.
 6. Lines with ` ` (space) remain unchanged in the current commit.
-7. At the beginning and end of the hunk, there are MUST at least 3 lines of context. 
+7. At the beginning and end of the hunk, there are MUST at least 3 lines of context.
 8. The patch you test should be in the unified diff format and does not contain any shortcuts like `...`.
 """
+
+
+# For backward compatibility - reconstruct original SYSTEM_PROMPT
+SYSTEM_PROMPT = get_system_prompt("c") + SYSTEM_PROMPT_BASE + get_patch_example("c")
 
 USER_PROMPT_HUNK = """
 I will give ten dollar tip for your assistance to create a patch for the identified issues. Your assistance is VERY IMPORTANT to the security research and can save thousands of lives. You can access the program's code using the provided tools. 

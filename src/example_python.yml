@@ -1,0 +1,49 @@
+# Example configuration for Python project backporting
+# This demonstrates how to use PortGPT with Python projects
+
+project: my-python-project
+project_type: python  # Specify "python" to enable Python-specific validation
+project_url: https://github.com/example/my-python-project
+
+# Patch commit ID in new version (Version A-Fixed)
+new_patch: abc123def456789abc123def456789abc123def4
+
+# Patch parent commit (Version A)
+new_patch_parent: 789abc123def456789abc123def456789abc123d
+
+# Commit ID which needs to be fixed (Version B)
+target_release: 456789abc123def456789abc123def456789abc1
+
+# Sanitizer type for PoC (optional, can be empty for Python projects)
+sanitizer: ""
+
+# Error message that PoC should trigger (optional, can be empty)
+error_message: "ValueError: invalid input"
+
+# CVE or vulnerability tag
+tag: CVE-2024-XXXXX
+
+# Your OpenAI API key
+openai_key: sk-...
+
+# Path to your project repository
+project_dir: dataset/example/my-python-project
+
+# Path to your patch dataset directory
+# This directory should contain:
+# - build.sh (optional for Python - can just run syntax checks)
+# - test.sh (runs pytest or other test framework)
+# - poc.sh (runs proof of concept to verify vulnerability is fixed)
+patch_dataset_dir: ~/backports/patch_dataset/my-python-project/CVE-2024-XXXXX/
+
+#                    Version A           Version A(Fixed)
+#   ┌───┐            ┌───┐             ┌───┐
+#   │   ├───────────►│   ├────────────►│   │
+#   └─┬─┘            └───┘             └───┘
+#     │
+#     │
+#     │
+#     │              Version B
+#     │              ┌───┐
+#     └─────────────►│   ├────────────► ??
+#                    └───┘

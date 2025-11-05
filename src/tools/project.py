@@ -11,6 +11,12 @@ from langchain_core.tools import tool
 
 import tools.utils as utils
 from tools.logger import logger
+from tools.python_symbols import extract_python_symbols
+from tools.python_validator import (
+    validate_python_patch,
+    run_python_tests,
+    run_python_poc,
+)
 
 
 class Project:
@@ -40,6 +46,9 @@ class Project:
         self.add_percent = 0
         self.last_context = []
 
+        # Language/project type (defaults to "c" for backward compatibility)
+        self.project_type = getattr(data, "project_type", "c").lower()
+
     def _checkout(self, ref: str) -> None:
         self.repo.git.reset("--hard")
         self.repo.git.checkout(ref)
@@ -52,34 +61,41 @@ class Project:
 
     def _prepare(self, ref: str) -> None:
         """
-        Prepares the project by generating a symbol map using ctags.
+        Prepares the project by generating a symbol map.
+        Uses ctags for C/C++ projects and AST parsing for Python projects.
 
         Raises:
-            subprocess.CalledProcessError: If the ctags command fails.
+            subprocess.CalledProcessError: If the ctags command fails (for C/C++ projects).
         """
-        ctags = subprocess.run(
-            ["ctags", "--excmd=number", "-R", "."],
-            stdout=subprocess.PIPE,
-            cwd=self.dir,
-            stdin=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-        ctags.check_returncode()
+        if self.project_type == "python":
+            # Use AST-based symbol extraction for Python
+            logger.debug(f"Extracting Python symbols using AST for ref {ref}")
+            self.symbol_map[ref] = extract_python_symbols(self.repo, ref, self.dir)
+        else:
+            # Use ctags for C/C++ projects (original behavior)
+            ctags = subprocess.run(
+                ["ctags", "--excmd=number", "-R", "."],
+                stdout=subprocess.PIPE,
+                cwd=self.dir,
+                stdin=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            ctags.check_returncode()
 
-        self.symbol_map[ref] = {}
-        with open(os.path.join(self.dir, "tags"), "rb") as f:
-            for line in f.readlines():
-                if text := line.decode("utf-8", errors="ignore"):
-                    if text.startswith("!_TAG_"):
-                        continue
-                    try:
-                        symbol, file, lineno = text.strip().split(';"')[0].split("\t")
-                        lineno = int(lineno)
-                        if symbol not in self.symbol_map[ref]:
-                            self.symbol_map[ref][symbol] = []
-                        self.symbol_map[ref][symbol].append((file, lineno))
-                    except:
-                        continue
+            self.symbol_map[ref] = {}
+            with open(os.path.join(self.dir, "tags"), "rb") as f:
+                for line in f.readlines():
+                    if text := line.decode("utf-8", errors="ignore"):
+                        if text.startswith("!_TAG_"):
+                            continue
+                        try:
+                            symbol, file, lineno = text.strip().split(';"')[0].split("\t")
+                            lineno = int(lineno)
+                            if symbol not in self.symbol_map[ref]:
+                                self.symbol_map[ref][symbol] = []
+                            self.symbol_map[ref][symbol].append((file, lineno))
+                        except:
+                            continue
 
     def _viewcode(self, ref: str, path: str, startline: int, endline: int) -> str:
         """
@@ -475,11 +491,69 @@ class Project:
         self.repo.git.reset("--hard")
         return ret
 
+    def _validate_python_patch(
+        self, ref: str, complete_patch: str, revise_context: bool = False
+    ) -> str:
+        """
+        Validates a Python patch by checking syntax of modified files.
+
+        Args:
+            ref (str): The reference to checkout before applying the patch.
+            complete_patch (str): The complete patch to be applied.
+            revise_context (bool): Whether to revise patch context.
+
+        Returns:
+            str: A message indicating the result of the validation process.
+        """
+        # apply joined patch
+        self._checkout(ref)
+        ret = ""
+        with tempfile.NamedTemporaryFile(mode="w", delete=False) as f:
+            f.write(complete_patch)
+            logger.debug(f"The completed patch file {f.name}")
+        pps = utils.split_patch(complete_patch, False)
+        for idx, pp in enumerate(pps):
+            revised_patch, fixed = utils.revise_patch(pp, self.dir, revise_context)
+            with tempfile.NamedTemporaryFile(mode="w", delete=False) as f:
+                f.write(revised_patch)
+            try:
+                self.repo.git.apply([f.name], v=True)
+                logger.debug(
+                    f"The joined patch hunk {idx} could be applied successfully, file {f.name}"
+                )
+            except Exception as e:
+                logger.debug(
+                    f"Failed to apply Complete patch hunk {idx}, file {f.name}"
+                )
+                ret = f"For the patch you just generated, there was an APPLY failure during testing. Specifically there was a context mismatch in hunk {idx} across the patch, below is part of the feedback I found for you.\n"
+                block, differ = self._apply_error_handling(ref, revised_patch)
+                ret += block
+                ret += f"Here is the source code near the hunk context for your reference, a good patch context should look exactly like the source code.\n"
+                ret += f"In addition to that, I've got more detailed error messages for you below where the context of your generated patch differs specifically from the source code context.(The line numbers below are all line numbers in the hunk, not the entire patch.)\n"
+                ret += differ
+                ret += f"Based on the above feedback, MUST you please modify only hunk {idx} in the patch and leave the other hunks untouched so that the context present in hunk {idx} is exactly the same as the source code to guarantee that git apply can be executed normally.\n"
+                self.repo.git.reset("--hard")
+                return ret
+
+        # Validate Python syntax
+        logger.debug("Start validating Python syntax for patched code")
+        validation_result = validate_python_patch(self.dir, complete_patch)
+        ret += validation_result
+
+        if "FAILED" in validation_result or "syntax errors" in validation_result:
+            self.repo.git.reset("--hard")
+            self.compile_succeeded = False
+        else:
+            self.compile_succeeded = True
+
+        return ret
+
     def _compile_patch(
         self, ref: str, complete_patch: str, revise_context: bool = False
     ) -> str:
         """
         If all hunks could be applied successfully, compiles the patched source code after applying the joined patch.
+        For Python projects, validates syntax instead of compiling.
 
         Args:
             ref (str): The reference to checkout before applying the patch.
@@ -492,6 +566,9 @@ class Project:
             subprocess.TimeoutExpired: If the compilation process times out.
 
         """
+        # Dispatch to Python validator for Python projects
+        if self.project_type == "python":
+            return self._validate_python_patch(ref, complete_patch, revise_context)
         # apply joined patch
         self._checkout(ref)
         ret = ""
@@ -599,13 +676,15 @@ class Project:
 
     def _run_testcase(self) -> str:
         """
-        Runs the testcase after compiling a patch.
+        Runs the testcase after compiling/validating a patch.
+        Works for both C/C++ and Python projects.
 
         Returns:
             str: A message indicating the result of the testcase process.
         """
         ret = ""
-        logger.debug("Run testcase after compile")
+        validation_term = "syntax validation" if self.project_type == "python" else "compile"
+        logger.debug(f"Run testcase after {validation_term}")
 
         if not os.path.exists(os.path.join(self.dir, "test.sh")):
             logger.debug("No test.sh file found, considered as test passed.")

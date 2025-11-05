@@ -54,6 +54,8 @@ def load_yml(file_path: str):
     data.patch_dataset_dir = config.get("patch_dataset_dir")
     data.openai_key = config.get("openai_key")
     data.tag = config.get("tag")
+    # Project type: "c", "cpp", "python", etc. (defaults to "c" for backward compatibility)
+    data.project_type = config.get("project_type", "c")
 
     data.new_patch = config.get("new_patch", "")
     if not data.new_patch or not data.new_patch:
